@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Story Studio</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#8a4b2a">
+<style>
+:root{--bg:#faf6ef;--surface:#fffdf8;--text:#2b2620;--muted:#7a6f61;--accent:#8a4b2a;--accent-text:#fff;--border:#e4d9c8;color-scheme:light dark}
+@media (prefers-color-scheme: dark){:root{--bg:#1c1814;--surface:#262019;--text:#efe6d8;--muted:#a99c89;--accent:#d9915f;--accent-text:#1c1814;--border:#3a3228}}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Georgia,serif;line-height:1.6;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:720px;margin:0 auto;padding:22px 16px 60px}
+h1{font-size:1.7rem;margin:0 0 12px}h2{font-size:1.1rem;margin:20px 0 8px}
+textarea,input,select{box-sizing:border-box;padding:11px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:1rem}
+textarea,input{width:100%;margin:6px 0}textarea{min-height:90px;resize:vertical}
+.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap;font-family:system-ui,sans-serif}.row select{flex:1;min-width:110px}
+button{padding:11px 16px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-text);font:600 .95rem system-ui,sans-serif;cursor:pointer}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--border)}button.on{background:var(--accent);color:var(--accent-text)}
+button:disabled{opacity:.5}#gen{width:100%}
+.hint,#stats{color:var(--muted);font:.9rem system-ui,sans-serif}#err{color:#c0392b;font:.95rem system-ui,sans-serif;margin-top:8px}
+#text{min-height:320px;line-height:1.7}
+</style>
+</head>
+<body>
+<main>
+<h1>✍️ Story Studio</h1>
+<div id="mbox">
+  <div class="row"><select id="model" aria-label="Model"></select><button id="load">Load model</button></div>
+  <div id="mstat" class="hint">Starting…</div>
+</div>
+<div class="row"><select id="proj" aria-label="Book"></select><button class="ghost" id="newp">+ New book</button><button class="ghost" id="imp">Import</button><input type="file" id="file" accept=".txt,.md" hidden></div>
+<section id="pbox" style="display:none">
+<input id="title" placeholder="Book title">
+<div class="row">
+<select id="genre" aria-label="Genre"><option value="">Any genre</option><option>contemporary romance</option><option>older woman, younger man affair romance (he is an adult college student, she is 32)</option><option>forbidden affair romance between unrelated adults</option><option>billionaire romance</option><option>rags to riches romance</option><option>werewolf paranormal romance</option><option>vampire romance</option><option>animal clan shifter romance</option><option>elves and fantasy romance</option><option>dark romance with consenting adult BDSM</option><option>magic system fantasy</option><option>thriller</option><option>horror</option><option>mystery</option><option>sci-fi</option></select>
+<select id="tone" aria-label="Tone"><option value="">Any tone</option><option>sensual and steamy</option><option>heartwarming</option><option>dark and suspenseful</option><option>funny</option><option>epic</option></select>
+<select id="wc" aria-label="Words per chapter"><option value="800">~800 words</option><option value="1200" selected>~1,200 words</option><option value="1600">~1,600 words</option></select>
+</div>
+<textarea id="bible" placeholder="Story bible: characters (all adults), setting, rules, how it should go."></textarea>
+<textarea id="memory" placeholder="Story memory: fills itself in after each chapter so the story stays consistent. You can edit it."></textarea>
+<div id="stats"></div>
+<div class="row" id="chs"></div>
+<textarea id="cprompt" placeholder="What happens in the next chapter?"></textarea>
+<button id="gen" disabled>Write next chapter</button>
+<div id="err"></div>
+<div id="reader" style="display:none">
+<h2 id="ctitle"></h2>
+<textarea id="text"></textarea>
+<div class="row"><button class="ghost" id="more">+ Continue chapter</button><button id="listen">🔊 Listen</button><button class="ghost" id="save">Save chapter</button><button class="ghost" id="book">Save book</button></div>
+<div class="row"><select id="vn" aria-label="Narrator"></select><select id="vm" aria-label="Male voice"></select><select id="vf" aria-label="Female voice"></select><select id="rate" aria-label="Speed"><option value="0.85">Slow</option><option value="1" selected>Normal</option><option value="1.2">Fast</option></select></div>
+</div>
+<div class="row"><button class="ghost" id="del">Delete this book</button></div>
+<p class="hint">Everything runs on your phone. Books are stored in this browser on this device, so save the book as a text file now and then.</p>
+</section>
+</main>
+<script type="module">
+const $=i=>document.getElementById(i);
+const K="storystudio.local.v1";
+let S={projects:[],cur:null,ch:0,model:""},engine=null,busy=false,speaking=false,webllm=null;
+const synth=window.speechSynthesis;
+try{const r=localStorage.getItem(K);if(r)S=JSON.parse(r);}catch(e){}
+const persist=()=>{try{localStorage.setItem(K,JSON.stringify(S));}catch(e){}};
+const P=()=>S.projects.find(p=>p.id===S.cur);
+const wc=t=>(t.trim().match(/\S+/g)||[]).length;
+const err=m=>{$("err").textContent=m||""};
+
+/* ---------- model ---------- */
+async function init(){
+  if(!navigator.gpu){$("mstat").textContent="This browser has no WebGPU, which the on-device model needs. Try the latest Chrome on a recent phone or computer.";$("load").disabled=true;return;}
+  try{webllm=await import("https://esm.run/@mlc-ai/web-llm");}
+  catch(e){$("mstat").textContent="Couldn’t load the engine. Connect to the internet once, then reload.";$("load").disabled=true;return;}
+  const list=webllm.prebuiltAppConfig.model_list.map(m=>m.model_id).filter(id=>/q4f16_1/.test(id)&&/(0\.5B|1B|1\.5B|2B|3B)/.test(id)&&!/vision|embed/i.test(id));
+  list.forEach(id=>{const o=document.createElement("option");o.value=id;o.textContent=id.replace("-MLC","");$("model").appendChild(o);});
+  if(S.model&&list.includes(S.model))$("model").value=S.model;
+  $("mstat").textContent="Pick a model and tap Load. First time downloads about 1–2 GB, then it’s saved on your phone. Bigger = better writing but slower.";
+}
+$("load").onclick=async()=>{
+  if(!webllm)return;
+  $("load").disabled=true;const id=$("model").value;S.model=id;persist();
+  try{
+    engine=await webllm.CreateMLCEngine(id,{initProgressCallback:p=>{$("mstat").textContent=p.text;}});
+    $("mstat").textContent="Model ready: "+id.replace("-MLC","")+". Works offline from now on.";$("gen").disabled=false;
+  }catch(e){$("mstat").textContent="Model failed to load: "+(e&&e.message||e)+". Try a smaller model.";$("load").disabled=false;}
+};
+async function run(system,user,maxTok,onText,temp){
+  const st=await engine.chat.completions.create({messages:[{role:"system",content:system},{role:"user",content:user}],stream:true,max_tokens:maxTok,temperature:temp||0.9,top_p:0.95,frequency_penalty:0.3});
+  let out="";
+  for await(const c of st){out+=(c.choices[0]&&c.choices[0].delta&&c.choices[0].delta.content)||"";onText(out);}
+  return out;
+}
+const SYSTEM=`You are a professional ghostwriter of published fiction. Write like a human author, never like an AI.
+RULES: All characters are adults (18+) and all sexual activity is consensual. Sex scenes between adults are written explicitly and in full, with sensory detail and emotional charge. Never write sexual content involving anyone under 18 or in a school setting, or between blood relatives; keep those storylines chaste or change them.
+STYLE: Vary sentence length and rhythm. Use concrete sensory details, subtext in dialogue, contractions and distinct character voices. Avoid cliches and AI tells (tapestry, testament to, shivers down her spine, little did they know, rule-of-three lists, neat morals, reflective endings). Use "he said" / "she said" often enough that a listener can tell who is speaking. End on a hook or an image.
+CRAFT: Think like a novelist. Every scene has a want, an obstacle and a change. Characters act from their own motives and never contradict the story memory. Show feelings through action and detail. Escalate; do not repeat phrases, images or beats already used. Include one real surprise per chapter.`;
+
+/* ---------- books ---------- */
+function renderProj(){
+  const sel=$("proj");sel.textContent="";
+  S.projects.forEach(p=>{const o=document.createElement("option");o.value=p.id;o.textContent=p.title||"Untitled";if(p.id===S.cur)o.selected=true;sel.appendChild(o);});
+  $("pbox").style.display=P()?"block":"none";renderBook();
+}
+function renderBook(){
+  const p=P();if(!p)return;
+  $("title").value=p.title;$("genre").value=p.genre;$("tone").value=p.tone;$("wc").value=p.words;$("bible").value=p.bible;$("memory").value=p.memory||"";
+  $("stats").textContent=p.chapters.length+" chapters · "+p.chapters.reduce((a,c)=>a+wc(c.text),0).toLocaleString()+" words";
+  const box=$("chs");box.textContent="";
+  p.chapters.forEach((c,i)=>{const b=document.createElement("button");b.className=i===S.ch?"on":"ghost";b.textContent="Ch "+(i+1);b.onclick=()=>{stopSpeech();S.ch=i;persist();renderBook();};box.appendChild(b);});
+  const c=p.chapters[S.ch];$("reader").style.display=c?"block":"none";
+  if(c){$("ctitle").textContent="Chapter "+(S.ch+1)+" · "+wc(c.text)+" words";$("text").value=c.text;}
+}
+$("newp").onclick=()=>{const p={id:"p"+Date.now(),title:"Untitled book",genre:"",tone:"",words:"1200",bible:"",memory:"",chapters:[]};S.projects.push(p);S.cur=p.id;S.ch=0;persist();renderProj();$("title").focus();};
+$("imp").onclick=()=>$("file").click();
+$("file").onchange=async()=>{
+  const f=$("file").files[0];if(!f)return;
+  const t=await f.text();
+  const parts=t.split(/\n(?=Chapter\s+\d+\s*[:.\-])/).map(x=>x.trim()).filter(Boolean);
+  const p={id:"p"+Date.now(),title:f.name.replace(/\.\w+$/,""),genre:"",tone:"",words:"1200",bible:"",memory:"",chapters:parts.map((x,i)=>({prompt:"Chapter "+(i+1),text:x}))};
+  S.projects.push(p);S.cur=p.id;S.ch=0;persist();renderProj();$("file").value="";
+};
+$("proj").onchange=()=>{stopSpeech();S.cur=$("proj").value;S.ch=0;persist();renderProj();};
+["title","genre","tone","wc","bible"].forEach(id=>$(id).addEventListener("input",()=>{
+  const p=P();if(!p)return;
+  p.title=$("title").value;p.genre=$("genre").value;p.tone=$("tone").value;p.words=$("wc").value;p.bible=$("bible").value;persist();
+  if(id==="title"){const o=$("proj").selectedOptions[0];if(o)o.textContent=p.title||"Untitled";}
+}));
+$("text").addEventListener("input",()=>{const p=P(),c=p&&p.chapters[S.ch];if(!c)return;c.text=$("text").value;persist();$("ctitle").textContent="Chapter "+(S.ch+1)+" · "+wc(c.text)+" words";});
+$("memory").addEventListener("input",()=>{const p=P();if(p){p.memory=$("memory").value;persist();}});
+let armed=false;
+$("del").onclick=()=>{
+  if(!armed){armed=true;$("del").textContent="Tap again to delete";setTimeout(()=>{armed=false;$("del").textContent="Delete this book"},3000);return;}
+  armed=false;S.projects=S.projects.filter(p=>p.id!==S.cur);S.cur=S.projects.length?S.projects[0].id:null;S.ch=0;persist();renderProj();
+};
+
+/* ---------- writing ---------- */
+function setBusy(b,label){busy=b;$("gen").disabled=b||!engine;$("more").disabled=b;$("gen").textContent=b?label:"Write next chapter";}
+async function updateMemory(p,c){
+  setBusy(true,"Updating memory…");
+  const user=`CURRENT STORY MEMORY:\n${p.memory||"(empty)"}\n\nNEW CHAPTER:\n${c.text.slice(0,6000)}\n\nRewrite the story memory so it includes this chapter. Use exactly this format:\nSO FAR: (what has happened, in order, max 200 words)\nCHARACTERS: (one line each: name, age, looks, role, relationships, secrets)\nWORLD & RULES: (places, powers or magic rules, important objects)\nOPEN THREADS: (unresolved questions, promises, conflicts to pay off later)\nKeep every important fact. Max 450 words total. Output only the memory.`;
+  try{const m=await run("You are a careful story editor who keeps a continuity bible.",user,800,()=>{},0.3);if(m.trim())p.memory=m.trim();}catch(e){}
+}
+$("gen").onclick=async()=>{
+  const p=P();if(!p||busy||!engine)return;
+  const cp=$("cprompt").value.trim();if(!cp){err("Say what happens in this chapter.");return;}
+  err("");stopSpeech();
+  const n=p.chapters.length+1,last=p.chapters[p.chapters.length-1];
+  const ctx=`STORY BIBLE:\n${(p.bible||"(none; invent freely and stay consistent)").slice(0,1500)}\n\nSTORY MEMORY:\n${(p.memory||"(this is the first chapter)").slice(0,1800)}\n\n`;
+  setBusy(true,"Planning…");
+  let beats="";
+  try{beats=await run("You are a sharp novelist outlining the next chapter.",ctx+`NEXT CHAPTER IDEA: ${cp}\n\nOutline this chapter as 5 to 7 beats, one line each. Each beat is a concrete event: who does what, where, and what changes. Include at least one complication or surprise and an ending hook. Stay consistent with the story memory. No prose, just the beats.`,400,()=>{},0.7);}catch(e){}
+  const user=`Write chapter ${n} of a novel${p.genre?" ("+p.genre+")":""}${p.tone?", tone: "+p.tone:""}. About ${p.words} words.\n\n`+ctx
+    +(last?`END OF PREVIOUS CHAPTER:\n${last.text.slice(-1000)}\n\n`:"")
+    +`PLAN:\n${beats||cp}\n\nTHIS CHAPTER: ${cp}\n\nFollow the plan beat by beat, turning each into a full scene with dialogue and detail. Start with "Chapter ${n}: <title>" then the chapter. Output only the chapter.`;
+  const ch={prompt:cp,text:""};p.chapters.push(ch);S.ch=p.chapters.length-1;renderBook();setBusy(true,"Writing…");
+  try{ch.text=await run(SYSTEM,user,Math.min(2300,Math.round(+p.words*1.4)),t=>{ch.text=t;$("text").value=t;},0.9);$("cprompt").value="";}
+  catch(e){if(!ch.text){p.chapters.pop();S.ch=Math.max(0,p.chapters.length-1);}err("Writing stopped: "+(e&&e.message||e));}
+  if(ch.text)await updateMemory(p,ch);
+  setBusy(false);persist();renderBook();
+};
+$("more").onclick=async()=>{
+  const p=P(),c=p&&p.chapters[S.ch];if(!c||busy||!engine)return;
+  err("");stopSpeech();const base=c.text.replace(/\s+$/,"")+"\n\n";setBusy(true,"Writing…");
+  const user=`STORY MEMORY:\n${(p.memory||"").slice(0,1200)}\n\nHere is the end of a chapter in progress:\n\n${c.text.slice(-2500)}\n\nContinue from exactly where it stops, about 600 more words, moving the plot forward. No recap, no heading, no ending summary. Output only the new text.`;
+  try{await run(SYSTEM,user,1000,t=>{c.text=base+t;$("text").value=c.text;},0.9);}
+  catch(e){err("Writing stopped: "+(e&&e.message||e));}
+  await updateMemory(p,c);
+  setBusy(false);persist();renderBook();
+};
+
+/* ---------- audio ---------- */
+function fillVoices(){
+  if(!synth)return;const vs=synth.getVoices();if(!vs.length)return;
+  const pick={vn:/./,vm:/\bmale\b|daniel|david|alex|james|guy|george/i,vf:/female|samantha|zira|susan|karen|aria|jenny|serena/i};
+  ["vn","vm","vf"].forEach(id=>{const sel=$(id);if(sel.options.length)return;let chosen=-1;
+    vs.forEach((v,i)=>{const o=document.createElement("option");o.value=i;o.textContent=v.name;sel.appendChild(o);
+      if(chosen<0&&v.lang&&v.lang.indexOf("en")===0&&pick[id].test(v.name)&&(id!=="vm"||!/female/i.test(v.name)))chosen=i;});
+    if(chosen>=0)sel.value=chosen;});
+}
+if(synth){fillVoices();synth.onvoiceschanged=fillVoices;}else $("listen").style.display="none";
+function stopSpeech(){speaking=false;if(synth)synth.cancel();$("listen").textContent="🔊 Listen";}
+function plan(text){
+  const out=[],parts=text.split(/(“[^”]*”|"[^"]*")/);let last="vf";
+  parts.forEach((s,i)=>{
+    if(!s.trim())return;
+    if(/^[“"][\s\S]*[”"]$/.test(s)){
+      const ctx=(parts[i+1]||"").slice(0,80)||(parts[i-1]||"").slice(-80);
+      const m=/\b(he|his|him)\b/i.test(ctx),f=/\b(she|her)\b/i.test(ctx);
+      const v=m&&!f?"vm":f&&!m?"vf":(last==="vm"?"vf":"vm");last=v;out.push({t:s,v});
+    }else(s.replace(/\s+/g," ").match(/[^.!?]+[.!?]*\s*/g)||[s]).forEach(x=>out.push({t:x,v:"vn"}));
+  });
+  return out;
+}
+$("listen").onclick=()=>{
+  if(!synth)return;if(speaking){stopSpeech();return;}
+  const items=plan($("text").value),vs=synth.getVoices(),rate=parseFloat($("rate").value);let i=0;
+  speaking=true;$("listen").textContent="⏹ Stop";
+  (function next(){
+    if(!speaking||i>=items.length){stopSpeech();return;}
+    const it=items[i++],u=new SpeechSynthesisUtterance(it.t),v=vs[$(it.v).value];
+    if(v){u.voice=v;u.lang=v.lang;}u.rate=rate;u.pitch=it.v==="vm"?0.85:it.v==="vf"?1.1:1;
+    u.onend=next;u.onerror=stopSpeech;synth.speak(u);
+  })();
+};
+
+/* ---------- saving ---------- */
+function saveFile(name,t){
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"text/plain"}));
+  a.download=(name.replace(/[^\w\s-]/g,"").trim().slice(0,40)||"story")+".txt";document.body.appendChild(a);a.click();a.remove();
+}
+$("save").onclick=()=>saveFile((P().title||"book")+" ch"+(S.ch+1),$("text").value);
+$("book").onclick=()=>{const p=P();saveFile(p.title||"book",p.chapters.map(c=>c.text).join("\n\n\n"));};
+
+if(!S.projects.length){$("newp").click();}else{if(!P())S.cur=S.projects[0].id;renderProj();}
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+init();
+</script>
+</body>
+</html>
